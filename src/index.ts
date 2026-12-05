@@ -20,11 +20,12 @@
 import type { ExtensionAPI, AgentToolResult, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
 import { join, resolve } from "node:path";
-import { homedir } from "node:os";
-import { readFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { MemoryStore, type SemanticEntry } from "./store.js";
 import { buildContextBlock, projectSlug, type InjectorConfig, type Recalled, type RecallIds } from "./injector.js";
+import { projectFacts, projectLessons, renderProjectMemoryView } from "./memoryView.js";
 import { resolveVcWorktreeProjectRoot } from "./vcWorktree.js";
 import {
   createEmbedder,
@@ -909,6 +910,54 @@ export default function (pi: ExtensionAPI) {
 
   // ─── Commands ──────────────────────────────────────────────────
 
+  pi.registerCommand("memory-view", {
+    description: "Write this project's memories to a file and open it in your editor",
+    async handler(_args, ctx) {
+      if (!store) {
+        ctx.ui.notify("Memory store not initialized", "warning");
+        return;
+      }
+
+      // Same project identity injection uses, so a version control worktree
+      // views the memories of the repository it belongs to.
+      const projectRoot = sessionCwd ?? resolveVcWorktreeProjectRoot(ctx.cwd);
+      const slug = projectSlug(projectRoot);
+      if (!slug) {
+        ctx.ui.notify(`Cannot derive a project name from ${projectRoot}`, "warning");
+        return;
+      }
+
+      const facts = projectFacts(store.listSemantic("project.", 1000), slug);
+      const lessons = projectLessons(store.listLessons(undefined, 1000), slug);
+      // Fixed name per project: a second run overwrites the same file instead
+      // of leaving one stale copy per invocation in /tmp.
+      const file = join(tmpdir(), `pi-memory-${slug}.md`);
+      const markdown = renderProjectMemoryView({
+        slug,
+        projectRoot,
+        dbPath: resolvedDbPath,
+        facts,
+        lessons,
+      });
+
+      try {
+        writeFileSync(file, markdown);
+      } catch (err: any) {
+        ctx.ui.notify(`Could not write ${file}: ${err.message}`, "error");
+        return;
+      }
+
+      if (!(await openWithDefaultApp(pi, file))) {
+        ctx.ui.notify(`Memories written to ${file} (no file opener available)`, "warning");
+        return;
+      }
+      ctx.ui.notify(
+        `Memories for ${slug}: ${facts.length} fact${facts.length === 1 ? "" : "s"}, ${lessons.length} lesson${lessons.length === 1 ? "" : "s"} → ${file}`,
+        "info",
+      );
+    },
+  });
+
   pi.registerCommand("memory-consolidate", {
     description: "Manually trigger memory consolidation for the current session",
     async handler(_args, ctx) {
@@ -935,6 +984,26 @@ export default function (pi: ExtensionAPI) {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────
+
+/**
+ * Open `file` with the OS handler for its extension — on macOS the user's
+ * default app for `.md`. `open` and `xdg-open` hand off and exit immediately,
+ * so the command returns without waiting for the editor to close.
+ */
+async function openWithDefaultApp(pi: ExtensionAPI, file: string): Promise<boolean> {
+  const [command, args]: [string, string[]] =
+    process.platform === "darwin"
+      ? ["open", [file]]
+      : process.platform === "win32"
+        ? ["cmd", ["/c", "start", "", file]]
+        : ["xdg-open", [file]];
+  try {
+    const result = await pi.exec(command, args);
+    return result.code === 0;
+  } catch {
+    return false;
+  }
+}
 
 function extractText(content: unknown): string {
   if (typeof content === "string") return content;
