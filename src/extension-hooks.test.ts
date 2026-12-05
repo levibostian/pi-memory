@@ -26,7 +26,13 @@ function createHarness(memorySettings: Record<string, unknown>, options: { cwd?:
   fs.mkdirSync(path.join(project, ".pi"), { recursive: true });
   fs.writeFileSync(
     path.join(project, ".pi", "settings.json"),
-    JSON.stringify({ "pi-memory": { localPath: path.join(project, "memory") }, memory: memorySettings }),
+    // Consolidation model defaults on so unrelated tests are not swamped by
+    // the "no consolidation model" startup warning. Pass
+    // `{ consolidationModel: undefined }` to drop the key and test it.
+    JSON.stringify({
+      "pi-memory": { localPath: path.join(project, "memory") },
+      memory: { consolidationModel: "test/model", ...memorySettings },
+    }),
   );
 
   const handlers = new Map<string, Handler>();
@@ -322,6 +328,71 @@ describe("consolidation status", () => {
       // Queue was reset, so shutdown has nothing left to consolidate.
       await h.handlers.get("session_shutdown")!({}, h.ctx);
       assert.equal(h.execCalls.length, 1);
+    } finally {
+      await h.cleanup();
+    }
+  });
+});
+
+describe("consolidation model is opt-in", () => {
+  const noModel = { consolidationModel: undefined };
+
+  it("warns at session start and never spawns a sub-process", async () => {
+    const h = createHarness(noModel);
+    try {
+      await h.handlers.get("session_start")!({}, h.ctx);
+
+      assert.equal(h.notifications.length, 1);
+      assert.equal(h.notifications[0]!.level, "warning");
+      assert.match(h.notifications[0]!.text, /no consolidation model configured/);
+      assert.match(h.notifications[0]!.text, /memory\.consolidationModel/);
+
+      await h.handlers.get("agent_end")!(
+        {
+          messages: ["one", "two", "three"].flatMap((n) => [
+            { role: "user", content: `remember preference ${n}` },
+            { role: "assistant", content: "ok" },
+          ]),
+        },
+        h.ctx,
+      );
+      await h.handlers.get("session_before_switch")!({}, h.ctx);
+      await h.handlers.get("session_shutdown")!({}, h.ctx);
+
+      assert.equal(h.execCalls.length, 0, "no model means no consolidation sub-process");
+      assert.ok(!h.statuses.includes("🧠 Consolidating memory..."));
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("/memory-consolidate explains the missing model instead of no-op merging", async () => {
+    const h = createHarness(noModel);
+    try {
+      await h.handlers.get("session_start")!({}, h.ctx);
+      await h.handlers.get("agent_end")!(
+        {
+          messages: ["one", "two"].flatMap((n) => [
+            { role: "user", content: `remember preference ${n}` },
+            { role: "assistant", content: "ok" },
+          ]),
+        },
+        h.ctx,
+      );
+      await h.commands.get("memory-consolidate")!.handler("", h.ctx);
+
+      assert.equal(h.execCalls.length, 0);
+      assert.match(h.notifications.at(-1)!.text, /no consolidation model configured/);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("does not warn when a model is configured", async () => {
+    const h = createHarness({ consolidationModel: "test/model" });
+    try {
+      await h.handlers.get("session_start")!({}, h.ctx);
+      assert.equal(h.notifications.length, 0);
     } finally {
       await h.cleanup();
     }

@@ -128,7 +128,7 @@ The result is capped at 15 most relevant lessons instead of all of them.
 | `"all"` (default) | All lessons injected every turn |
 | `"selective"` | Only relevant lessons based on prompt, project, and category |
 
-**Consolidation model** — At session end, pi-memory spawns a lightweight `pi -p --print` process to extract facts and lessons from the conversation. By default it uses `claude-sonnet-4-20250514`, which is a no-op for users on non-Anthropic providers. Override it with any model string your `pi` binary accepts:
+**Consolidation model** — At session end, pi-memory spawns a lightweight `pi -p --print` process to extract facts and lessons from the conversation. It has **no default model: consolidation stays off until you name one**, and pi-memory shows a warning at session start while no model is configured. Set any model string your `pi` binary accepts:
 
 ```json
 {
@@ -146,9 +146,10 @@ global file for one project. Precedence is project settings, then
 `~/.pi/memory/settings.json`, then `~/.pi/agent/settings.json`.
 
 Examples: `openai/gpt-4.1-mini`, `ollama/qwen3:8b`,
-`anthropic/claude-haiku-4-5-20251001`. If the model string is invalid, the
-consolidation sub-process fails silently. The session's memory is not
-consolidated, but no data is lost from previous sessions.
+`anthropic/claude-haiku-4-5-20251001`. While no model is set, no sub-process
+runs and `/memory-consolidate` tells you the setting is missing. If the model
+string is invalid, the consolidation sub-process fails silently. The session's
+memory is not consolidated, but no data is lost from previous sessions.
 
 Example `~/.pi/memory/settings.json`:
 

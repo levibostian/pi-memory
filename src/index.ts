@@ -99,13 +99,6 @@ const DEFAULT_MEMORY_DIR = join(homedir(), ".pi", "memory");
 const DEFAULT_DB_PATH = join(DEFAULT_MEMORY_DIR, "memory.db");
 
 /**
- * Default model used for session-end consolidation when no user override is
- * present in settings.json.  Preserves the historical behavior for existing
- * users — overridable via `memory.consolidationModel` (global or project).
- */
-export const DEFAULT_CONSOLIDATION_MODEL = "claude-sonnet-4-20250514";
-
-/**
  * Resolve the memory DB path for a given working directory.
  *
  * Priority (highest first):
@@ -479,6 +472,19 @@ export default function (pi: ExtensionAPI) {
       sessionCwd = optedOut ? ctx.cwd : projectRoot;
       injectorConfig = optedOut ? cwdConfig : projectConfig;
 
+      // No consolidation model is a deliberate default: a wrong guess fails
+      // silently at shutdown, after the user asked for consolidation. Warn
+      // once, here, where the user can still configure it.
+      if (!injectorConfig.consolidationModel) {
+        ctx.ui.notify(
+          'pi-memory: no consolidation model configured, so sessions will not be consolidated. ' +
+            'Set "memory.consolidationModel" in ~/.pi/memory/settings.json, ' +
+            '~/.pi/agent/settings.json or .pi/settings.json ' +
+            '(for example "openai/gpt-4.1-mini" or "anthropic/claude-haiku-4-5-20251001").',
+          "warning",
+        );
+      }
+
       // Resolve per-agent DB path from local settings or the project dir
       resolvedDbPath = resolveDbPath(sessionCwd);
 
@@ -623,7 +629,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_before_switch", async (_event, ctx) => {
     if (!store) return;
 
-    if (pendingUserMessages.length >= 3) {
+    if (pendingUserMessages.length >= 3 && consolidationModelConfigured()) {
       ctx.ui.setStatus("pi-memory", "🧠 Consolidating memory...");
       try {
         await consolidateSession();
@@ -646,13 +652,15 @@ export default function (pi: ExtensionAPI) {
     if (!store) return;
 
     try {
+      const canConsolidate = consolidationModelConfigured();
+
       // Immediate visual feedback — user sees this as soon as C-c C-c fires
-      if (cachedCtx && pendingUserMessages.length >= 3) {
+      if (cachedCtx && canConsolidate && pendingUserMessages.length >= 3) {
         cachedCtx.ui.setStatus("pi-memory", "🧠 Consolidating memory...");
       }
 
       // Consolidate if we have enough conversation
-      if (pendingUserMessages.length >= 3) {
+      if (canConsolidate && pendingUserMessages.length >= 3) {
         try {
           await consolidateSession();
         } catch {
@@ -670,8 +678,16 @@ export default function (pi: ExtensionAPI) {
 
   // ─── Consolidation ──────────────────────────────────────────────
 
+  /** Consolidation is opt-in: the user names the model, no model no subprocess. */
+  function consolidationModelConfigured(): boolean {
+    return Boolean(injectorConfig.consolidationModel);
+  }
+
   async function consolidateSession(): Promise<void> {
     if (!store) return;
+    // Callers check first; guards here keep the spawn argument non-optional.
+    const model = injectorConfig.consolidationModel;
+    if (!model) return;
 
     const input: ConsolidationInput = {
       userMessages: pendingUserMessages,
@@ -701,7 +717,7 @@ export default function (pi: ExtensionAPI) {
         "--no-extensions",
         "--no-tools",
         "--no-session",
-        "--model", injectorConfig.consolidationModel ?? DEFAULT_CONSOLIDATION_MODEL,
+        "--model", model,
       ], {
         timeout: EXEC_TIMEOUT_MS,
         cwd: sessionCwd,
@@ -963,6 +979,15 @@ export default function (pi: ExtensionAPI) {
     async handler(_args, ctx) {
       if (!store) {
         ctx.ui.notify("Memory store not initialized", "warning");
+        return;
+      }
+
+      if (!consolidationModelConfigured()) {
+        ctx.ui.notify(
+          'pi-memory: no consolidation model configured. Set "memory.consolidationModel" in ' +
+            "~/.pi/memory/settings.json, ~/.pi/agent/settings.json or .pi/settings.json.",
+          "warning",
+        );
         return;
       }
 

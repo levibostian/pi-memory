@@ -1320,7 +1320,6 @@ var PACKAGE_ROOT = (() => {
 })();
 var DEFAULT_MEMORY_DIR = join2(homedir(), ".pi", "memory");
 var DEFAULT_DB_PATH = join2(DEFAULT_MEMORY_DIR, "memory.db");
-var DEFAULT_CONSOLIDATION_MODEL = "claude-sonnet-4-20250514";
 function warnUnknownKeys(block, blockName, knownKeys) {
   if (!block || typeof block !== "object") return;
   const unknown = Object.keys(block).filter((k) => !knownKeys.includes(k));
@@ -1549,6 +1548,12 @@ function index_default(pi) {
       const optedOut = projectConfig.vcWorktreeAware === false || cwdConfig.vcWorktreeAware === false;
       sessionCwd = optedOut ? ctx.cwd : projectRoot;
       injectorConfig = optedOut ? cwdConfig : projectConfig;
+      if (!injectorConfig.consolidationModel) {
+        ctx.ui.notify(
+          'pi-memory: no consolidation model configured, so sessions will not be consolidated. Set "memory.consolidationModel" in ~/.pi/memory/settings.json, ~/.pi/agent/settings.json or .pi/settings.json (for example "openai/gpt-4.1-mini" or "anthropic/claude-haiku-4-5-20251001").',
+          "warning"
+        );
+      }
       resolvedDbPath = resolveDbPath(sessionCwd);
       store = new MemoryStore(resolvedDbPath);
       embedder = null;
@@ -1645,7 +1650,7 @@ ${text2}` } : void 0;
   });
   pi.on("session_before_switch", async (_event, ctx) => {
     if (!store) return;
-    if (pendingUserMessages.length >= 3) {
+    if (pendingUserMessages.length >= 3 && consolidationModelConfigured()) {
       ctx.ui.setStatus("pi-memory", "\u{1F9E0} Consolidating memory...");
       try {
         await consolidateSession();
@@ -1663,10 +1668,11 @@ ${text2}` } : void 0;
   pi.on("session_shutdown", async () => {
     if (!store) return;
     try {
-      if (cachedCtx && pendingUserMessages.length >= 3) {
+      const canConsolidate = consolidationModelConfigured();
+      if (cachedCtx && canConsolidate && pendingUserMessages.length >= 3) {
         cachedCtx.ui.setStatus("pi-memory", "\u{1F9E0} Consolidating memory...");
       }
-      if (pendingUserMessages.length >= 3) {
+      if (canConsolidate && pendingUserMessages.length >= 3) {
         try {
           await consolidateSession();
         } catch {
@@ -1683,8 +1689,13 @@ ${text2}` } : void 0;
       store = null;
     }
   });
+  function consolidationModelConfigured() {
+    return Boolean(injectorConfig.consolidationModel);
+  }
   async function consolidateSession() {
     if (!store) return;
+    const model = injectorConfig.consolidationModel;
+    if (!model) return;
     const input = {
       userMessages: pendingUserMessages,
       assistantMessages: pendingAssistantMessages,
@@ -1706,7 +1717,7 @@ ${text2}` } : void 0;
         "--no-tools",
         "--no-session",
         "--model",
-        injectorConfig.consolidationModel ?? DEFAULT_CONSOLIDATION_MODEL
+        model
       ], {
         timeout: EXEC_TIMEOUT_MS,
         cwd: sessionCwd
@@ -1929,6 +1940,13 @@ ${text2}` } : void 0;
         ctx.ui.notify("Memory store not initialized", "warning");
         return;
       }
+      if (!consolidationModelConfigured()) {
+        ctx.ui.notify(
+          'pi-memory: no consolidation model configured. Set "memory.consolidationModel" in ~/.pi/memory/settings.json, ~/.pi/agent/settings.json or .pi/settings.json.',
+          "warning"
+        );
+        return;
+      }
       if (pendingUserMessages.length < 2) {
         ctx.ui.notify("Not enough conversation to consolidate (need at least 2 user messages)", "warning");
         return;
@@ -1961,7 +1979,6 @@ function extractText(content) {
   return "";
 }
 export {
-  DEFAULT_CONSOLIDATION_MODEL,
   MemoryStore,
   buildContextBlock,
   index_default as default,

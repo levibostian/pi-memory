@@ -4,6 +4,17 @@ All notable changes to `@samfp/pi-memory`. Versions follow [semver](https://semv
 
 ## [Unreleased]
 
+### Changed
+
+- **No default consolidation model.** `memory.consolidationModel` has no
+  fallback any more; the built-in `claude-sonnet-4-20250514` default is gone,
+  because it was a silent no-op for anyone not on Anthropic. With no model
+  configured pi-memory spawns no sub-process, shows a warning at session start
+  naming the setting to add, and `/memory-consolidate` reports the missing
+  setting instead of doing nothing. Set `memory.consolidationModel` in
+  `{project}/.pi/settings.json`, `~/.pi/memory/settings.json` or
+  `~/.pi/agent/settings.json` to turn consolidation back on.
+
 ### Added
 
 - **`/memory-view` command.** Writes this project's memories to
