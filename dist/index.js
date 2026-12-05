@@ -1,8 +1,8 @@
 // src/index.ts
 import { Type } from "typebox";
 import { join as join2, resolve as resolve2 } from "node:path";
-import { homedir } from "node:os";
-import { readFileSync as readFileSync2 } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { readFileSync as readFileSync2, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // src/store.ts
@@ -558,10 +558,7 @@ function buildFallbackBlock(store, cwd) {
   }
   const projects = store.listSemantic("project.", 50);
   const slug = cwd ? projectSlug(cwd) : "";
-  const relevant = slug ? projects.filter((p) => {
-    const parts = p.key.split(".");
-    return parts.length >= 2 && parts[1] === slug;
-  }) : projects;
+  const relevant = slug ? projects.filter((p) => isProjectFact(p.key, slug)) : projects;
   if (relevant.length > 0) {
     sections.push(formatSection("Project Context", relevant.map(formatSemantic)));
     semanticCount += relevant.length;
@@ -618,6 +615,10 @@ function keyDomainPrefix(key) {
   const parts = key.split(".");
   return parts.length >= 3 ? parts.slice(0, 2).join(".") : null;
 }
+function isProjectFact(key, slug) {
+  const parts = key.split(".");
+  return parts.length >= 2 && parts[1] === slug;
+}
 function projectSlug(cwd) {
   const parts = cwd.split("/").filter(Boolean);
   const skip = /* @__PURE__ */ new Set(["workplace", "local", "home", "src", "scratch", os.userInfo().username]);
@@ -625,6 +626,63 @@ function projectSlug(cwd) {
     if (!skip.has(p.toLowerCase()) && p.length > 1) return p.toLowerCase();
   }
   return "";
+}
+
+// src/memoryView.ts
+function projectFacts(facts, slug) {
+  return slug ? facts.filter((f) => isProjectFact(f.key, slug)) : [];
+}
+function projectLessons(lessons, slug) {
+  return slug ? lessons.filter((l) => l.project === slug) : [];
+}
+function factLabel(key, slug) {
+  const prefix = `project.${slug}.`;
+  return key.startsWith(prefix) ? key.slice(prefix.length) : key;
+}
+function meta(parts) {
+  return parts.filter(Boolean).join(" \xB7 ");
+}
+function renderProjectMemoryView(view) {
+  const { slug, projectRoot, dbPath, facts, lessons } = view;
+  const generatedAt = view.generatedAt ?? /* @__PURE__ */ new Date();
+  const lines = [
+    `# Memory for ${slug}`,
+    "",
+    `- Project root: \`${projectRoot}\``,
+    `- Store: \`${dbPath}\``,
+    `- Generated: ${generatedAt.toISOString()}`,
+    `- ${facts.length} project fact${facts.length === 1 ? "" : "s"}, ${lessons.length} project lesson${lessons.length === 1 ? "" : "s"}`,
+    "",
+    "Only memories scoped to this project are listed. Global preferences and tool",
+    "notes are injected separately \u2014 use `memory_search` for those.",
+    "",
+    "## Project facts",
+    ""
+  ];
+  if (facts.length === 0) {
+    lines.push("_No project-scoped facts yet._", "");
+  } else {
+    for (const fact of facts) {
+      lines.push(
+        `- **\`${factLabel(fact.key, slug)}\`** \u2014 ${fact.value}`,
+        `  ${meta([`confidence ${fact.confidence}`, `source ${fact.source}`, `updated ${fact.updated_at}`])}`
+      );
+    }
+    lines.push("");
+  }
+  lines.push("## Project lessons", "");
+  if (lessons.length === 0) {
+    lines.push("_No lessons learned in this project yet._", "");
+  } else {
+    for (const lesson of lessons) {
+      lines.push(
+        `- ${lesson.negative ? "\u274C" : "\u2705"} **[${lesson.category}]** ${lesson.rule}`,
+        `  ${meta([`source ${lesson.source}`, `created ${lesson.created_at}`])}`
+      );
+    }
+    lines.push("");
+  }
+  return lines.join("\n");
 }
 
 // src/vcWorktree.ts
@@ -1820,6 +1878,45 @@ ${text2}` } : void 0;
       return ok(lines.join("\n"));
     }
   });
+  pi.registerCommand("memory-view", {
+    description: "Write this project's memories to a file and open it in your editor",
+    async handler(_args, ctx) {
+      if (!store) {
+        ctx.ui.notify("Memory store not initialized", "warning");
+        return;
+      }
+      const projectRoot = sessionCwd ?? resolveVcWorktreeProjectRoot(ctx.cwd);
+      const slug = projectSlug(projectRoot);
+      if (!slug) {
+        ctx.ui.notify(`Cannot derive a project name from ${projectRoot}`, "warning");
+        return;
+      }
+      const facts = projectFacts(store.listSemantic("project.", 1e3), slug);
+      const lessons = projectLessons(store.listLessons(void 0, 1e3), slug);
+      const file = join2(tmpdir(), `pi-memory-${slug}.md`);
+      const markdown = renderProjectMemoryView({
+        slug,
+        projectRoot,
+        dbPath: resolvedDbPath,
+        facts,
+        lessons
+      });
+      try {
+        writeFileSync(file, markdown);
+      } catch (err) {
+        ctx.ui.notify(`Could not write ${file}: ${err.message}`, "error");
+        return;
+      }
+      if (!await openWithDefaultApp(pi, file)) {
+        ctx.ui.notify(`Memories written to ${file} (no file opener available)`, "warning");
+        return;
+      }
+      ctx.ui.notify(
+        `Memories for ${slug}: ${facts.length} fact${facts.length === 1 ? "" : "s"}, ${lessons.length} lesson${lessons.length === 1 ? "" : "s"} \u2192 ${file}`,
+        "info"
+      );
+    }
+  });
   pi.registerCommand("memory-consolidate", {
     description: "Manually trigger memory consolidation for the current session",
     async handler(_args, ctx) {
@@ -1841,6 +1938,15 @@ ${text2}` } : void 0;
       }
     }
   });
+}
+async function openWithDefaultApp(pi, file) {
+  const [command, args] = process.platform === "darwin" ? ["open", [file]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", file]] : ["xdg-open", [file]];
+  try {
+    const result = await pi.exec(command, args);
+    return result.code === 0;
+  } catch {
+    return false;
+  }
 }
 function extractText(content) {
   if (typeof content === "string") return content;

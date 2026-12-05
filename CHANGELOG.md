@@ -6,6 +6,14 @@ All notable changes to `@samfp/pi-memory`. Versions follow [semver](https://semv
 
 ### Added
 
+- **`/memory-view` command.** Writes this project's memories to
+  `/tmp/pi-memory-<slug>.md` and opens it with the OS default app for `.md`
+  (`open` on macOS, `xdg-open` elsewhere), so long output is read in an editor
+  instead of the session transcript. Shows facts under `project.<slug>.*` and
+  lessons whose `project` column is the slug — global preferences and
+  project-less lessons are excluded, matching what injection treats as
+  project-scoped. Project identity comes from the same worktree-aware
+  resolution as injection, so a jj/git worktree views its repository's memory.
 - **Worktree-aware project identity.** A git linked worktree or a jj
   non-default worktree now maps back to its main worktree, so every worktree
   of one repository shares one memory namespace: the same `.pi/settings.json`,

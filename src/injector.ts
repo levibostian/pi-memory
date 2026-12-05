@@ -271,10 +271,7 @@ function buildFallbackBlock(store: MemoryStore, cwd?: string): ContextBlock {
   // user-set facts (confidence 0.95) from bleeding into unrelated sessions.
   const slug = cwd ? projectSlug(cwd) : "";
   const relevant = slug
-    ? projects.filter(p => {
-        const parts = p.key.split(".");
-        return parts.length >= 2 && parts[1] === slug;
-      })
+    ? projects.filter(p => isProjectFact(p.key, slug))
     : projects;
   if (relevant.length > 0) {
     sections.push(formatSection("Project Context", relevant.map(formatSemantic)));
@@ -361,6 +358,18 @@ const MEMORY_DRIFT_CAVEAT = `## Before acting on memory
 function keyDomainPrefix(key: string): string | null {
   const parts = key.split(".");
   return parts.length >= 3 ? parts.slice(0, 2).join(".") : null;
+}
+
+/**
+ * True when `key` is a fact for project `slug` (`project.<slug>.<rest>`).
+ * Matched by exact second key segment rather than substring: "pi" must not
+ * match "project.pipefittingjobs.*", and facts from an unrelated project must
+ * not bleed into this one. Shared by injection and `/memory-view` so both agree
+ * on what counts as project-scoped.
+ */
+export function isProjectFact(key: string, slug: string): boolean {
+  const parts = key.split(".");
+  return parts.length >= 2 && parts[1] === slug;
 }
 
 export function projectSlug(cwd: string): string {

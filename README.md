@@ -58,6 +58,7 @@ Or add to `~/.pi/agent/settings.json`:
 | Command | Description |
 |---------|-------------|
 | `/memory-consolidate` | Manually trigger memory extraction from current session |
+| `/memory-view` | Write this project's memories to a file and open it in your editor |
 
 ## How It Works
 

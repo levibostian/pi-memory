@@ -14,11 +14,12 @@ import * as path from "node:path";
 const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "pi-memory-home-"));
 process.env.HOME = fakeHome;
 process.env.USERPROFILE = fakeHome;
-const { default: piMemory } = await import("./index.js");
+const { default: piMemory, projectSlug } = await import("./index.js");
 
 type Api = Parameters<typeof piMemory>[0];
 type Handler = (event: unknown, ctx: unknown) => unknown;
 type Tool = { execute: (...args: unknown[]) => Promise<{ content: { text: string }[] }> };
+type Command = { description?: string; handler: (args: string, ctx: unknown) => Promise<void> };
 
 function createHarness(memorySettings: Record<string, unknown>, options: { cwd?: string } = {}) {
   const project = fs.mkdtempSync(path.join(os.tmpdir(), "pi-memory-hooks-"));
@@ -30,6 +31,7 @@ function createHarness(memorySettings: Record<string, unknown>, options: { cwd?:
 
   const handlers = new Map<string, Handler>();
   const tools = new Map<string, Tool>();
+  const commands = new Map<string, Command>();
   const notifications: { text: string; level?: string }[] = [];
   const statuses: string[] = [];
   const sent: { customType?: string; content?: string }[] = [];
@@ -38,7 +40,7 @@ function createHarness(memorySettings: Record<string, unknown>, options: { cwd?:
   const pi = {
     on: (name: string, h: Handler) => void handlers.set(name, h),
     registerTool: (t: Tool & { name: string }) => void tools.set(t.name, t),
-    registerCommand() {},
+    registerCommand: (name: string, command: Command) => void commands.set(name, command),
     sendMessage: (m: { customType?: string; content?: string }) => void sent.push(m),
     exec: async (...args: unknown[]) => {
       execCalls.push(args);
@@ -63,6 +65,8 @@ function createHarness(memorySettings: Record<string, unknown>, options: { cwd?:
   return {
     ctx,
     handlers,
+    tools,
+    commands,
     notifications,
     statuses,
     sent,
@@ -319,6 +323,34 @@ describe("consolidation status", () => {
       await h.handlers.get("session_shutdown")!({}, h.ctx);
       assert.equal(h.execCalls.length, 1);
     } finally {
+      await h.cleanup();
+    }
+  });
+});
+
+describe("memory-view command", () => {
+  it("writes only this project's memories and opens the file", async () => {
+    const h = createHarness({});
+    const slug = projectSlug(h.ctx.cwd);
+    const file = path.join(os.tmpdir(), `pi-memory-${slug}.md`);
+    try {
+      await h.handlers.get("session_start")!({}, h.ctx);
+      await h.call("memory_remember", { type: "fact", key: `project.${slug}.di`, value: "Effect DI only" });
+      await h.call("memory_remember", { type: "fact", key: "project.other-project.di", value: "another project's fact" });
+
+      await h.commands.get("memory-view")!.handler("", h.ctx);
+
+      const markdown = fs.readFileSync(file, "utf8");
+      assert.match(markdown, /^# Memory for /m);
+      assert.match(markdown, /Effect DI only/);
+      assert.doesNotMatch(markdown, /another project's fact/);
+
+      const [command, args] = h.execCalls.at(-1)! as [string, string[]];
+      assert.ok(["open", "xdg-open", "cmd"].includes(command), `unexpected opener: ${command}`);
+      assert.ok(args.includes(file), "the written file is what gets opened");
+      assert.match(h.notifications.at(-1)!.text, /1 fact, 0 lessons/);
+    } finally {
+      fs.rmSync(file, { force: true });
       await h.cleanup();
     }
   });
